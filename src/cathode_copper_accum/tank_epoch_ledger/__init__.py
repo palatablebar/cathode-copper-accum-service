@@ -8,7 +8,12 @@ from .contracts import (
     EpochRecord,
     LedgerStateSummary,
     RetractionRecord,
+    RolledBackBatchError,
     RollbackLedgerResult,
+    SuffixBatchPlan,
+    WithdrawalLedgerPlan,
+    WithdrawalRecord,
+    WithdrawnBatchError,
 )
 from .service import TankEpochLedgerService
 
@@ -20,6 +25,11 @@ __all__ = [
     "EpochRecord",
     "LedgerStateSummary",
     "RetractionRecord",
+    "RolledBackBatchError",
     "RollbackLedgerResult",
+    "SuffixBatchPlan",
     "TankEpochLedgerService",
+    "WithdrawalLedgerPlan",
+    "WithdrawalRecord",
+    "WithdrawnBatchError",
 ]

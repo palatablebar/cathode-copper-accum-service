@@ -21,7 +21,12 @@ from cathode_copper_accum.nodule_feature_norm.contracts import NormSnapshot
 from cathode_copper_accum.nodule_feature_norm.service import NoduleFeatureNormService
 from cathode_copper_accum.plating_grad_accum.contracts import EpochFenceError, GradSnapshot, PeelRateWeights
 from cathode_copper_accum.plating_grad_accum.service import PlatingGradAccumService
-from cathode_copper_accum.tank_epoch_ledger.contracts import BatchKeyConflictError, EpochConflictError
+from cathode_copper_accum.tank_epoch_ledger.contracts import (
+    BatchKeyConflictError,
+    EpochConflictError,
+    RolledBackBatchError,
+    WithdrawnBatchError,
+)
 from cathode_copper_accum.tank_epoch_ledger.service import TankEpochLedgerService
 
 from .contracts import FaultReplayReport, MemoryBenchReport, ModeParitySnapshot, SixModeParityReport
@@ -170,14 +175,46 @@ class CopperParityProbeService:
             stale_drift = self._raises(DosingFenceError, lambda: drift.evaluate_reduced_batch(r2, "dose-v1.0", 1, 0))
             stale_ledger = self._raises(EpochConflictError, lambda: ledger.commit_batch_epoch("late", "h3", 1, "d3", 1, 0, "dose-v1.0", "{}", "{}", "{}"))
             q_cleared = len(drift.quarantined_banks) == 0
+
+            # Withdrawal adjudication: boundary, terminal fencing, and adjudicated replay.
+            ledger.commit_batch_epoch("fault-b3", "h3b", 4, "d3b", 1, 1, "dose-v1.0", "{}", "{}", "{}")
+            ledger.commit_batch_epoch("fault-b4", "h4b", 4, "d4b", 3, 1, "dose-v1.0", "{}", "{}", "{}")
+            plan = ledger.withdraw_batch("fault-b4", reason="recheck_nodule_exceeded")
+            withdrawal_boundary_ok = (
+                not plan.already_withdrawn
+                and plan.boundary_epoch_id == 3
+                and ledger.get_head() == (3, 2)
+                and plan.rolled_back_batches == 0
+            )
+            withdrawn_redelivery_rejected = self._raises(
+                WithdrawnBatchError,
+                lambda: ledger.commit_batch_epoch("fault-b4", "h4b", 4, "d4b", 3, 2, "dose-v1.0", "{}", "{}", "{}"),
+            )
+            rolled_back_redelivery_rejected = self._raises(
+                RolledBackBatchError,
+                lambda: ledger.commit_batch_epoch("fault-b2", s2.payload_hash, 4, "d2", 3, 2, "dose-v1.0", "{}", "{}", "{}"),
+            )
+            replay_divergence_rejected = self._raises(
+                BatchKeyConflictError,
+                lambda: ledger.replay_batch_epoch("fault-b2", "tampered-hash", 4, "d2", 3, 2, "dose-v1.0", "{}", "{}", "{}"),
+            )
+            replay_rec = ledger.replay_batch_epoch(
+                "fault-b2", s2.payload_hash, r2.active_count, r2.grad_digest, 3, 2,
+                "dose-v1.0", "{}", "{}", "{}",
+            )
+            adjudicated_replay_ok = (not replay_rec.replayed) and replay_rec.epoch_id == 5
             passed = all([
                 parity.all_equivalent, idempotent_ok, conflict_rej, retract_ok,
                 rb.restored_epoch.epoch_id == 1, purged > 0, stale_grad, stale_drift, stale_ledger, q_cleared,
+                withdrawal_boundary_ok, withdrawn_redelivery_rejected, rolled_back_redelivery_rejected,
+                replay_divergence_rejected, adjudicated_replay_ok,
             ])
             return FaultReplayReport(
                 passed, parity.all_equivalent, idempotent_ok, conflict_rej, retract_ok,
                 rb.restored_epoch.epoch_id, rb.new_fencing_token, purged,
                 stale_grad, stale_drift, stale_ledger, q_cleared,
+                withdrawal_boundary_ok, withdrawn_redelivery_rejected,
+                rolled_back_redelivery_rejected, replay_divergence_rejected, adjudicated_replay_ok,
             )
         finally:
             ledger.close()

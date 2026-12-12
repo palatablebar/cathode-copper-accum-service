@@ -62,6 +62,11 @@ class FaultReplayReport:
     stale_drift_fence_rejected: bool
     stale_ledger_fence_rejected: bool
     quarantine_cleared_on_rollback: bool
+    withdrawal_boundary_ok: bool = False
+    withdrawn_redelivery_rejected: bool = False
+    rolled_back_redelivery_rejected: bool = False
+    replay_divergence_rejected: bool = False
+    adjudicated_replay_ok: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -75,6 +80,11 @@ class FaultReplayReport:
             "stale_drift_fence_rejected": self.stale_drift_fence_rejected,
             "stale_ledger_fence_rejected": self.stale_ledger_fence_rejected,
             "quarantine_cleared_on_rollback": self.quarantine_cleared_on_rollback,
+            "withdrawal_boundary_ok": self.withdrawal_boundary_ok,
+            "withdrawn_redelivery_rejected": self.withdrawn_redelivery_rejected,
+            "rolled_back_redelivery_rejected": self.rolled_back_redelivery_rejected,
+            "replay_divergence_rejected": self.replay_divergence_rejected,
+            "adjudicated_replay_ok": self.adjudicated_replay_ok,
         }
 
 

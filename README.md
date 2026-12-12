@@ -41,8 +41,8 @@ In copper electrorefining tankhouses, starter-sheet cathode nodule growth and pe
 | `cathode_tree_sum` | Balanced pairwise binary-tree fixed-precision reduction over canonical `(cell_bank, cathode_slot, reading_id)` keys and exact late-cell retraction deltas. |
 | `plating_grad_accum` | RMS-damped micro-batch gradient accumulator with L2 norm clipping, cycle-decay step schedule, epoch/token fencing, and atomic staged-gradient purge on rollback. |
 | `dendrite_drift_gate` | Cross-batch dendrite short-circuit drift monitor, max-shifted exponential cell-bank weighting, anomalous tank quarantine, and dosing-version fencing. |
-| `tank_epoch_ledger` | SQLite WAL ledger (`tank_epochs`, `cathode_batches`, `retracted_cells`) with `BEGIN IMMEDIATE` optimistic epoch concurrency, idempotent batch keys, and rollback. |
-| `copper_parity_probe` | Six-mode parity verifier (`single`, `micro`, `full`, `shuffled`, `sharded`, `padded`), rollback/retraction fault-replay runner, and `tracemalloc` benchmark probe. |
+| `tank_epoch_ledger` | SQLite WAL ledger (`tank_epochs`, `cathode_batches`, `retracted_cells`, `batch_payloads`, `withdrawn_batches`) with `BEGIN IMMEDIATE` optimistic epoch concurrency, idempotent batch keys, first-version payload persistence, adjudicated withdrawal boundaries, and rollback. |
+| `copper_parity_probe` | Six-mode parity verifier (`single`, `micro`, `full`, `shuffled`, `sharded`, `padded`), rollback/retraction/withdrawal fault-replay runner, and `tracemalloc` benchmark probe. |
 
 ## HTTP API and Configuration
 
@@ -53,9 +53,20 @@ Default parameters live in `config/defaults.json` and can be overridden via CLI 
 | `GET` | `/healthz` | Service liveness and current SQLite WAL ledger head (`active_epoch_id`, `fencing_token`). |
 | `GET` | `/routes` | JSON catalog of all registered routes. |
 | `POST` | `/api/v1/cells/commit` | Commit a tankhouse telemetry batch with idempotent `batch_key` and optimistic epoch concurrency. |
-| `GET` | `/api/v1/cells/ledger` | Inspect ledger head, active peel-rate weights, quarantined banks, and recent batch records. |
+| `GET` | `/api/v1/cells/ledger` | Inspect ledger head, active peel-rate weights, quarantined banks, recent batches, and withdrawal counts. |
 | `POST` | `/api/v1/cells/rollback` | Atomically roll back to a prior epoch, increment the fencing token, and restore downstream state. |
+| `POST` | `/api/v1/cells/withdraw` | Adjudicate the withdrawal boundary for a committed batch, expunge its contribution, and deterministically replay the rolled-back suffix from persisted first-version payloads. |
+| `GET` | `/api/v1/cells/withdrawals` | List persisted withdrawal adjudication records with replay maps and SHA-256 evidence digests. |
 | `POST` | `/api/v1/cells/parity` | Execute six-mode equivalence verification against supplied or synthetic tankhouse cohorts. |
+
+## Withdrawal Adjudication and Deterministic Replay
+
+When a committed starter-sheet batch fails recheck (copper nodules above limit), `POST /api/v1/cells/withdraw` (or `TankhousePipeline.withdraw_batch`) lets the ledger adjudicate the boundary instead of forcing an operator-wide rollback:
+
+1. The withdrawal boundary is the parent epoch of the withdrawn batch's epoch, decided inside one `BEGIN IMMEDIATE` transaction. The batch is marked `withdrawn` (terminal: it can never be re-committed or replayed), every active epoch and committed batch beyond the boundary is rolled back, and the fencing token increments so stale in-flight writers are fenced out.
+2. The pipeline restores normalization, gradient, and drift snapshots from the boundary epoch, then deterministically replays the rolled-back suffix in epoch order from the persisted first-version payloads (`batch_payloads`), re-running the exact same commit path. The resulting weights, RMS damping state, drift EMA, and quarantine set are bit-identical to a chain that never contained the withdrawn batch, so its peel-rate bias can no longer bleed into new tanks.
+3. Out-of-order re-deliveries of old batches are adjudicated by the ledger: still-committed batches return their first-version receipt idempotently; `rolled_back` batches raise `RolledBackBatchError` (only adjudicated replay with a matching first-version payload hash may re-admit them); `withdrawn` batches raise `WithdrawnBatchError` regardless of payload.
+4. Every withdrawal returns an auditable report (boundary epoch, old→new epoch replay map, per-batch gradient digests, payload verification flags) and persists a SHA-256 `evidence_digest` over the canonical adjudication payload, queryable via `GET /api/v1/cells/withdrawals` and the ledger summary.
 
 ## Phase-2 Roadmap
 

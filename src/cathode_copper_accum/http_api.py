@@ -11,7 +11,12 @@ from urllib.parse import parse_qs, urlparse
 from .dendrite_drift_gate import DosingFenceError
 from .pipeline import TankhousePipeline
 from .plating_grad_accum import EpochFenceError
-from .tank_epoch_ledger import BatchKeyConflictError, EpochConflictError
+from .tank_epoch_ledger import (
+    BatchKeyConflictError,
+    EpochConflictError,
+    RolledBackBatchError,
+    WithdrawnBatchError,
+)
 
 ROUTES_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "summary": "Liveness and ledger head probe"},
@@ -30,6 +35,16 @@ ROUTES_CATALOG: tuple[dict[str, str], ...] = (
         "method": "POST",
         "path": "/api/v1/cells/rollback",
         "summary": "Atomically roll back ledger, normalization, gradient, and drift state",
+    },
+    {
+        "method": "POST",
+        "path": "/api/v1/cells/withdraw",
+        "summary": "Adjudicate batch withdrawal boundary and deterministically replay the suffix",
+    },
+    {
+        "method": "GET",
+        "path": "/api/v1/cells/withdrawals",
+        "summary": "List persisted withdrawal adjudication records and replay evidence",
     },
     {
         "method": "POST",
@@ -112,6 +127,21 @@ class TankhouseHTTPDispatcher:
                 )
                 return (int(HTTPStatus.OK), result)
 
+            if upper == "POST" and path == "/api/v1/cells/withdraw":
+                payload = self._decode_json(body)
+                batch_key = str(payload.get("batch_key", "")).strip()
+                if not batch_key:
+                    return (int(HTTPStatus.BAD_REQUEST), {"error": "batch_key is required"})
+                result = self._pipeline.withdraw_batch(
+                    batch_key, reason=str(payload.get("reason", "recheck_nodule_exceeded"))
+                )
+                return (int(HTTPStatus.OK), result)
+
+            if upper == "GET" and path == "/api/v1/cells/withdrawals":
+                limit_str = query.get("limit", ["10"])[0]
+                limit = max(1, min(100, int(limit_str)))
+                return (int(HTTPStatus.OK), {"withdrawals": self._pipeline.list_withdrawals(limit)})
+
             if upper == "POST" and path == "/api/v1/cells/parity":
                 payload = self._decode_json(body) if body.strip() else {}
                 result = self._pipeline.run_parity_audit(
@@ -125,7 +155,10 @@ class TankhouseHTTPDispatcher:
                 int(HTTPStatus.NOT_FOUND),
                 {"error": f"route not found: {upper} {path}"},
             )
-        except (BatchKeyConflictError, EpochConflictError, EpochFenceError, DosingFenceError) as exc:
+        except (
+            BatchKeyConflictError, EpochConflictError, EpochFenceError, DosingFenceError,
+            WithdrawnBatchError, RolledBackBatchError,
+        ) as exc:
             return (int(HTTPStatus.CONFLICT), {"error": str(exc)})
         except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             return (int(HTTPStatus.BAD_REQUEST), {"error": str(exc)})

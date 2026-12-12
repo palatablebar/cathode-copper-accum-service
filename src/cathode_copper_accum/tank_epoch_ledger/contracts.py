@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,6 +13,14 @@ class EpochConflictError(RuntimeError):
 
 class BatchKeyConflictError(RuntimeError):
     """Raised when an existing batch_key is re-submitted with a different payload hash."""
+
+
+class WithdrawnBatchError(RuntimeError):
+    """Raised when a withdrawn (adjudicated-out) batch is re-delivered or replayed."""
+
+
+class RolledBackBatchError(RuntimeError):
+    """Raised when a rolled-back batch is re-committed outside adjudicated replay."""
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,64 @@ class RollbackLedgerResult:
 
 
 @dataclass(frozen=True)
+class SuffixBatchPlan:
+    """Persisted first-version payload of one suffix batch scheduled for replay."""
+
+    batch_key: str
+    epoch_id: int
+    payload_hash: str
+    grad_digest: str
+    readings_json: str
+    refit_norm: bool
+    dosing_version: str
+    cutoff_ts: float | None
+
+
+@dataclass(frozen=True)
+class WithdrawalRecord:
+    """Persisted adjudication record for a withdrawn cathode batch."""
+
+    withdrawal_id: int
+    batch_key: str
+    epoch_id: int
+    boundary_epoch_id: int
+    payload_hash: str
+    grad_digest: str
+    reason: str
+    fencing_token: int
+    replayed_json: str
+    evidence_digest: str
+    created_at: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "withdrawal_id": self.withdrawal_id, "batch_key": self.batch_key,
+            "epoch_id": self.epoch_id, "boundary_epoch_id": self.boundary_epoch_id,
+            "payload_hash": self.payload_hash, "grad_digest": self.grad_digest,
+            "reason": self.reason, "fencing_token": self.fencing_token,
+            "replayed": json.loads(self.replayed_json),
+            "evidence_digest": self.evidence_digest, "created_at": self.created_at,
+        }
+
+
+@dataclass(frozen=True)
+class WithdrawalLedgerPlan:
+    """Atomic adjudication outcome: boundary epoch plus ordered suffix replay plan."""
+
+    already_withdrawn: bool
+    withdrawal_id: int
+    batch_key: str
+    withdrawn_epoch_id: int
+    boundary_epoch_id: int
+    previous_epoch_id: int
+    new_fencing_token: int
+    rolled_back_epochs: int
+    rolled_back_batches: int
+    reason: str
+    suffix: tuple[SuffixBatchPlan, ...]
+
+
+@dataclass(frozen=True)
 class LedgerStateSummary:
     """Read-only summary of current ledger head and audit counts."""
 
@@ -104,3 +171,4 @@ class LedgerStateSummary:
     rolled_back_epochs: int
     retracted_cells: int
     recent_batches: tuple[BatchLedgerEntry, ...]
+    withdrawn_batches: int = 0
